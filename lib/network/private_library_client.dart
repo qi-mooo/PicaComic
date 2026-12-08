@@ -29,6 +29,7 @@ class PrivateLibraryClient {
   final String? Function() readToken;
   final Future<bool> Function() refreshLogin;
   final Dio dio;
+  bool _supportsUploadCheck = true;
 
   PrivateLibraryClient({
     required String sourceUrl,
@@ -48,13 +49,14 @@ class PrivateLibraryClient {
     required CancelToken cancelToken,
     Future<FormData> Function()? body,
     ProgressCallback? onSendProgress,
+    Map<String, dynamic>? queryParameters,
   }) async {
     for (var attempt = 0; attempt < 2; attempt++) {
       if (cancelToken.isCancelled) throw cancelToken.cancelError!;
       final token = readToken();
       if (token != null && token.isNotEmpty) {
         final response = await dio.requestUri(
-          base.resolve(path),
+          base.resolve(path).replace(queryParameters: queryParameters),
           data: body == null ? null : await body(),
           options: Options(
             method: body == null ? 'GET' : 'POST',
@@ -138,6 +140,26 @@ class PrivateLibraryClient {
       return false;
     }
     throw const LibraryUploadException('服务器未确认上传结果，请检查漫画库后重试');
+  }
+
+  /// Older servers do not have this optional endpoint. Fall back to their
+  /// normal upload-and-skip behavior, without probing again for every comic.
+  Future<bool> alreadyUploaded(String title, CancelToken cancelToken) async {
+    if (!_supportsUploadCheck) return false;
+    final response = await _request(
+      'api/uploads/check',
+      cancelToken: cancelToken,
+      queryParameters: {'title': title},
+    );
+    if (response.statusCode == 404 || response.statusCode == 405) {
+      _supportsUploadCheck = false;
+      return false;
+    }
+    final result = _check(response);
+    if (result['exists'] is! bool) {
+      throw const LibraryUploadException('服务器重名检查响应格式错误');
+    }
+    return result['exists'] as bool;
   }
 
   void close() => dio.close();

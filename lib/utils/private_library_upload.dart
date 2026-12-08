@@ -31,6 +31,12 @@ Future<LibraryUploadResult> uploadLibraryQueue(
       Directory? temp;
       try {
         final title = privateLibraryTitle(comic.title);
+        onProgress?.call(i + 1, comics.length, title, '正在检查重名', null);
+        if (await client.alreadyUploaded(title, cancelToken)) {
+          result.skipped.add(comic.title);
+          result.remaining--;
+          continue;
+        }
         onProgress?.call(i + 1, comics.length, title, '正在打包', null);
         temp = await cache.createTemp('private-library-');
         final archivePath = '${temp.path}/comic.zip';

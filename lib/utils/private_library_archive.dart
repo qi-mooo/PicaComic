@@ -76,7 +76,21 @@ void createLibraryArchive(LibraryArchiveInput input, String outputPath) {
           throw const FormatException('漫画超过服务器的图片数量或解压大小限制');
         }
         if (!covers.hasMatch(name)) pages++;
-        encoder.addFile(entry, [...parts, name].join('/'));
+        // addFile defaults to DEFLATE even when create(level: 0) was used.
+        // Images are already compressed; store their bytes directly and keep
+        // file closure synchronous inside this packaging isolate.
+        final stream = InputFileStream(entry.path);
+        try {
+          final stat = entry.statSync();
+          final file =
+              ArchiveFile.stream([...parts, name].join('/'), stat.size, stream)
+                ..compress = false
+                ..mode = stat.mode
+                ..lastModTime = stat.modified.millisecondsSinceEpoch ~/ 1000;
+          encoder.addArchiveFile(file);
+        } finally {
+          stream.closeSync();
+        }
       }
     }
   }
@@ -87,6 +101,6 @@ void createLibraryArchive(LibraryArchiveInput input, String outputPath) {
     walk(root, []);
     if (pages == 0) throw const FormatException('本地漫画没有可上传的正文图片');
   } finally {
-    if (opened) encoder.close();
+    if (opened) encoder.closeSync();
   }
 }

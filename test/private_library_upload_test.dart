@@ -68,8 +68,16 @@ void main() {
   }
 
   PrivateLibraryClient client(RecordingAdapter adapter,
-      {String? Function()? readToken, Future<bool> Function()? refreshLogin}) {
-    final dio = Dio()..httpClientAdapter = adapter;
+      {String? Function()? readToken,
+      Future<bool> Function()? refreshLogin,
+      bool supportsCheck = false}) {
+    final dio = Dio()
+      ..httpClientAdapter = RecordingAdapter((options, bytes) {
+        if (!supportsCheck && options.uri.path.endsWith('/api/uploads/check')) {
+          return Future.value(response({'detail': 'Not Found'}, 404));
+        }
+        return adapter.respond(options, bytes);
+      });
     return PrivateLibraryClient(
       sourceUrl: 'http://localhost:8787/library/source.js',
       readToken: readToken ?? () => 'test-token',
@@ -108,6 +116,9 @@ void main() {
       'cover.jpg',
     ]);
     expect(archive.findFile('cover.jpg')!.content, [4, 5]);
+    expect(archive.every((file) => file.compressionType == ArchiveFile.STORE),
+        isTrue,
+        reason: 'Already-compressed images must use ZIP STORE');
   });
 
   test('titles respect UTF-8 filename limits and forbidden characters', () {
@@ -192,6 +203,104 @@ void main() {
     api.close();
   });
 
+  test('preflight skips existing comics before touching their local files',
+      () async {
+    var checks = 0;
+    var uploads = 0;
+    final api = client(RecordingAdapter((options, bytes) async {
+      if (options.uri.path.endsWith('/api/uploads/check')) {
+        checks++;
+        expect(options.uri.queryParameters['title'],
+            checks == 1 ? 'duplicate & 漫画' : 'new');
+        expect(cache.listSync(), isEmpty);
+        return response({'exists': checks == 1});
+      }
+      if (options.method == 'GET') return response({'admin': true});
+      uploads++;
+      return uploaded();
+    }), supportsCheck: true);
+    final result = await uploadLibraryQueue([
+      LibraryArchiveInput('duplicate & 漫画', '${temp.path}/not-downloaded', []),
+      comic('new'),
+    ], api, cache, CancelToken());
+    expect(result.skipped, ['duplicate & 漫画']);
+    expect(result.uploaded, ['new']);
+    expect(result.failed, isEmpty);
+    expect(result.remaining, 0);
+    expect(uploads, 1);
+    expect(checks, 2);
+    expect(cache.listSync(), isEmpty);
+    api.close();
+  });
+
+  test('old servers are probed once and retain upload-and-skip behavior',
+      () async {
+    var checks = 0;
+    var uploads = 0;
+    final api = client(RecordingAdapter((options, bytes) async {
+      if (options.uri.path.endsWith('/api/uploads/check')) {
+        checks++;
+        return response({'detail': 'not found'}, 404);
+      }
+      if (options.method == 'GET') return response({'admin': true});
+      return ++uploads == 1 ? skipped() : uploaded();
+    }), supportsCheck: true);
+    final result = await uploadLibraryQueue(
+        [comic('old'), comic('new')], api, cache, CancelToken());
+    expect(checks, 1);
+    expect(uploads, 2);
+    expect(result.skipped, ['old']);
+    expect(result.uploaded, ['new']);
+    expect(result.failed, isEmpty);
+    api.close();
+  });
+
+  test('preflight refreshes authentication and handles a duplicate upload race',
+      () async {
+    var token = 'old';
+    var checks = 0;
+    var logins = 0;
+    final api = client(
+        RecordingAdapter((options, bytes) async {
+          if (options.uri.path.endsWith('/api/uploads/check')) {
+            if (++checks == 1) return response({'detail': 'expired'}, 401);
+            expect(options.headers['Authorization'], 'Bearer new');
+            return response({'exists': false});
+          }
+          if (options.method == 'GET') return response({'admin': true});
+          return skipped(); // Another uploader published this title after the check.
+        }),
+        supportsCheck: true,
+        readToken: () => token,
+        refreshLogin: () async {
+          logins++;
+          token = 'new';
+          return true;
+        });
+    final result =
+        await uploadLibraryQueue([comic('race')], api, cache, CancelToken());
+    expect(result.skipped, ['race']);
+    expect(result.failed, isEmpty);
+    expect(checks, 2);
+    expect(logins, 1);
+    api.close();
+  });
+
+  test('preflight permission errors stop the queue before packaging', () async {
+    final api = client(RecordingAdapter((options, bytes) async {
+      if (options.uri.path.endsWith('/api/uploads/check')) {
+        return response({'detail': 'forbidden'}, 403);
+      }
+      return response({'admin': true});
+    }), supportsCheck: true);
+    final result =
+        await uploadLibraryQueue([comic('one')], api, cache, CancelToken());
+    expect(result.stoppedReason, contains('上传权限'));
+    expect(result.remaining, 1);
+    expect(cache.listSync(), isEmpty);
+    api.close();
+  });
+
   test('packaging failure does not block later comics', () async {
     final api = client(RecordingAdapter((options, bytes) async =>
         options.method == 'GET' ? response({'admin': true}) : uploaded()));
@@ -216,7 +325,7 @@ void main() {
     final result = await uploadLibraryQueue(
         [comic('one'), comic('two')], api, cache, cancel,
         onProgress: (index, total, title, phase, progress) {
-      cancel.cancel();
+      if (phase == '正在打包') cancel.cancel();
     });
     expect(uploads, 0);
     expect(result.remaining, 2);
