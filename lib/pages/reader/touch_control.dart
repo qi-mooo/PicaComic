@@ -61,7 +61,7 @@ class ScrollManager {
             ? logic.prefetchNextContinuousChapter()
             : logic.jumpToNextChapter();
       } else if (value.dy > 0 && logic.isAtChapterStart) {
-        logic.jumpToLastChapter();
+        logic.jumpToLastChapter(jumpToLast: true);
       }
       return;
     }

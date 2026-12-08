@@ -54,6 +54,7 @@ class ComicReadingPageLogic extends StateController {
   final _continuousImageKeys = <String>{};
   int _continuousGeneration = 0;
   bool continuousLoadingStarted = false;
+  final imageStates = <State<ComicImage>>{};
 
   ListenVolumeController? listenVolume;
 
@@ -76,6 +77,9 @@ class ComicReadingPageLogic extends StateController {
 
   List<bool> requestedLoadingItems = [];
 
+  /// 切换到上一章后, 章节加载完成时跳转到该章末尾
+  bool jumpToLastPageOnChapterLoad = false;
+
   bool isOnChapterCommentsPage = false;
 
   /// 当前是否为连续滚动阅读模式
@@ -86,7 +90,7 @@ class ComicReadingPageLogic extends StateController {
   /// list instead of showing the chapter transition page.
   bool get isSeamlessContinuousMode =>
       isContinuousMode &&
-      appdata.getReaderSetting(data.id, data.sourceKey, 105) == "1";
+      appdata.getReaderSetting(data.id, data.sourceKey, 113) == "1";
 
   /// 是否已滚动到本章开头(带 2px 容差, 避免浮点严格相等判断失效)
   bool get isAtScrollStart =>
@@ -271,6 +275,23 @@ class ComicReadingPageLogic extends StateController {
   ///所有的图片链接
   var urls = <String>[];
 
+  /// 仅在当前阅读会话中切换原图，便于与译文对照。
+  bool get showOriginalPages => data.showOriginalPages;
+
+  void toggleShowOriginalPages() {
+    data.showOriginalPages = !data.showOriginalPages;
+    PaintingBinding.instance.imageCache.clear();
+    PaintingBinding.instance.imageCache.clearLiveImages();
+    refreshTranslatedImages();
+    update(["ToolBar"]);
+  }
+
+  void refreshTranslatedImages() {
+    requestedLoadingItems = [];
+    _continuousImageKeys.clear();
+    update();
+  }
+
   void reload() {
     index = 1;
     isOnChapterCommentsPage = false;
@@ -334,7 +355,7 @@ class ComicReadingPageLogic extends StateController {
     if (isSeamlessContinuousMode) {
       if (!scrollController.hasClients) return;
       if (isAtChapterStart) {
-        jumpToLastChapter();
+        jumpToLastChapter(jumpToLast: true);
         return;
       }
       scrollController.jumpTo((scrollController.position.pixels - 600).clamp(
@@ -343,7 +364,7 @@ class ComicReadingPageLogic extends StateController {
       return;
     }
     if (isContinuousMode && isAtChapterStart) {
-      jumpToLastChapter();
+      jumpToLastChapter(jumpToLast: true);
       return;
     }
     if (isContinuousMode) {
@@ -394,6 +415,7 @@ class ComicReadingPageLogic extends StateController {
   }
 
   void jumpToNextChapter() {
+    jumpToLastPageOnChapterLoad = false;
     var eps = data.eps;
     if (!data.hasEp || order == eps?.length) {
       if (readingMethod != ReadingMethod.topToBottomContinuously) {
@@ -427,6 +449,7 @@ class ComicReadingPageLogic extends StateController {
   }
 
   void jumpToChapter(int index) {
+    jumpToLastPageOnChapterLoad = false;
     order = index;
     errorMessage = null;
     urls = [];
@@ -441,7 +464,7 @@ class ComicReadingPageLogic extends StateController {
     update();
   }
 
-  void jumpToLastChapter() {
+  void jumpToLastChapter({bool jumpToLast = false}) {
     if (order == 1 || !data.hasEp) {
       if (readingMethod != ReadingMethod.topToBottomContinuously) {
         jumpByDeviceType(1);
@@ -454,7 +477,7 @@ class ComicReadingPageLogic extends StateController {
     }
 
     if (isSeamlessContinuousMode) {
-      unawaited(_jumpToContinuousChapter(order - 1));
+      unawaited(_jumpToContinuousChapter(order - 1, jumpToLast: jumpToLast));
       return;
     }
     order -= 1;
@@ -467,6 +490,7 @@ class ComicReadingPageLogic extends StateController {
     requestedLoadingItems = [];
     resetContinuousState();
     clearPhotoViewControllers();
+    jumpToLastPageOnChapterLoad = jumpToLast;
     update();
   }
 
@@ -612,7 +636,9 @@ class ComicReadingPageLogic extends StateController {
       return;
     }
     urls = continuousChapterUrls[chapter]!;
-    _index = index.clamp(1, urls.length);
+    _index =
+        jumpToLastPageOnChapterLoad ? urls.length : index.clamp(1, urls.length);
+    jumpToLastPageOnChapterLoad = false;
     errorMessage = null;
     isLoading = false;
     update();
@@ -621,11 +647,13 @@ class ComicReadingPageLogic extends StateController {
     }
   }
 
-  Future<void> _jumpToContinuousChapter(int chapter) async {
+  Future<void> _jumpToContinuousChapter(int chapter,
+      {bool jumpToLast = false}) async {
     if (chapter < 1 || chapter > (data.eps?.length ?? 1)) return;
     if (!continuousChapterUrls.containsKey(chapter) &&
         chapter != nextContinuousChapter) {
       jumpToChapter(chapter);
+      jumpToLastPageOnChapterLoad = jumpToLast;
       return;
     }
     final generation = _continuousGeneration;
@@ -638,8 +666,9 @@ class ComicReadingPageLogic extends StateController {
         !itemScrollController.isAttached) {
       return;
     }
-    final target =
-        continuousItems.indexWhere((item) => item.chapter == chapter);
+    final target = jumpToLast
+        ? continuousItems.lastIndexWhere((item) => item.chapter == chapter)
+        : continuousItems.indexWhere((item) => item.chapter == chapter);
     if (target < 0) return;
     tools = false;
     _setContinuousPosition(continuousItems[target]);

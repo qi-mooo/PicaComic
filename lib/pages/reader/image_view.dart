@@ -107,6 +107,8 @@ extension ImageExt on ComicReadingPage {
             width: imageWidth,
             height: imageWidth * 1.2,
             fit: BoxFit.cover,
+            onInit: (state) => logic.imageStates.add(state),
+            onDispose: (state) => logic.imageStates.remove(state),
           );
         },
       );
@@ -170,62 +172,66 @@ extension ImageExt on ComicReadingPage {
 
           logic.photoViewControllers[index] ??= PhotoViewController();
 
-          return PhotoViewGalleryPageOptions(
-            filterQuality: FilterQuality.medium,
-            imageProvider: imageProvider,
-            fit: getFit(),
+          return PhotoViewGalleryPageOptions.customChild(
             controller: logic.photoViewControllers[index],
-            errorBuilder: (_, error, s, retry) {
-              return Center(
-                child: SizedBox(
-                  height: 300,
-                  width: 400,
-                  child: Column(
-                    children: [
-                      Expanded(
-                        child: Center(
-                          child: Text(
-                            error.toString(),
-                            style: TextStyle(
-                                color: appdata.appSettings.useDarkBackground
-                                    ? Colors.white
-                                    : null),
-                            maxLines: 3,
+            heroAttributes:
+                PhotoViewHeroAttributes(tag: "$index/${logic.urls.length}"),
+            child: ComicImage(
+              filterQuality: FilterQuality.medium,
+              image: imageProvider,
+              fit: getFit(),
+              errorBuilder: (_, error, s, retry) {
+                return Center(
+                  child: SizedBox(
+                    height: 300,
+                    width: 400,
+                    child: Column(
+                      children: [
+                        Expanded(
+                          child: Center(
+                            child: Text(
+                              error.toString(),
+                              style: TextStyle(
+                                  color: appdata.appSettings.useDarkBackground
+                                      ? Colors.white
+                                      : null),
+                              maxLines: 3,
+                            ),
                           ),
                         ),
-                      ),
-                      const SizedBox(
-                        height: 4,
-                      ),
-                      MouseRegion(
-                        cursor: SystemMouseCursors.click,
-                        child: Listener(
-                          onPointerDown: (details) {
-                            TapController.ignoreNextTap = true;
-                            retry();
-                          },
-                          child: const SizedBox(
-                            width: 84,
-                            height: 36,
-                            child: Center(
-                              child: Text(
-                                "Retry",
-                                style: TextStyle(color: Colors.blue),
+                        const SizedBox(
+                          height: 4,
+                        ),
+                        MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: Listener(
+                            onPointerDown: (details) {
+                              TapController.ignoreNextTap = true;
+                              retry();
+                            },
+                            child: const SizedBox(
+                              width: 84,
+                              height: 36,
+                              child: Center(
+                                child: Text(
+                                  "Retry",
+                                  style: TextStyle(color: Colors.blue),
+                                ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                      const SizedBox(
-                        height: 16,
-                      ),
-                    ],
+                        const SizedBox(
+                          height: 16,
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-              );
-            },
-            heroAttributes:
-                PhotoViewHeroAttributes(tag: "$index/${logic.urls.length}"),
+                );
+              },
+              onInit: (state) => logic.imageStates.add(state),
+              onDispose: (state) => logic.imageStates.remove(state),
+            ),
           );
         },
         pageController: logic.pageController,
@@ -247,7 +253,7 @@ extension ImageExt on ComicReadingPage {
               logic.jumpByDeviceType(1);
               return;
             }
-            logic.jumpToLastChapter();
+            logic.jumpToLastChapter(jumpToLast: true);
           } else if (i == logic.urls.length + 1 + extraPage) {
             if (!logic.data.hasEp) {
               logic.jumpByDeviceType(i - 1);
@@ -277,6 +283,8 @@ extension ImageExt on ComicReadingPage {
         image: createImageProvider(type, logic, imageIndex, target),
         fit: fit,
         alignment: alignment,
+        onInit: (state) => logic.imageStates.add(state),
+        onDispose: (state) => logic.imageStates.remove(state),
       );
     }
 
@@ -345,7 +353,7 @@ extension ImageExt on ComicReadingPage {
               logic.pageController.jumpByDeviceType(1);
               return;
             }
-            logic.jumpToLastChapter();
+            logic.jumpToLastChapter(jumpToLast: true);
           } else if (i == calcItemCount() - 1) {
             if (!logic.data.hasEp || logic.order == logic.data.eps?.length) {
               logic.pageController
@@ -411,7 +419,7 @@ extension ImageExt on ComicReadingPage {
             return;
           }
           if (pointerSignal.scrollDelta.dy < 0 && logic.isAtChapterStart) {
-            logic.jumpToLastChapter();
+            logic.jumpToLastChapter(jumpToLast: true);
             return;
           }
           if ((logic.scrollController.position.pixels <=
@@ -445,7 +453,7 @@ extension ImageExt on ComicReadingPage {
                 return;
               }
               if (event.panDelta.dy > 0 && logic.isAtChapterStart) {
-                logic.jumpToLastChapter();
+                logic.jumpToLastChapter(jumpToLast: true);
                 return;
               }
               logic.scrollController.smoothTo(0 - event.panDelta.dy * 1.2);
@@ -524,8 +532,9 @@ extension ImageExt on ComicReadingPage {
       if (index >= logic.urls.length || logic.requestedLoadingItems[index]) {
         return;
       }
+      // Each page is preloaded once; it was requested again on every build.
+     logic.requestedLoadingItems[index] = true;
       precacheImage(createImageProvider(type, logic, index, target), context);
-      logic.requestedLoadingItems[index] = true;
     }
     if (!ImageManager.haveTask) {
       if (!App.isIOS) {
@@ -535,8 +544,8 @@ extension ImageExt on ComicReadingPage {
         if (index >= logic.urls.length || logic.requestedLoadingItems[index]) {
           return;
         }
-        precacheImage(createImageProvider(type, logic, index, target), context);
         logic.requestedLoadingItems[index] = true;
+        precacheImage(createImageProvider(type, logic, index, target), context);
       }
     }
   }

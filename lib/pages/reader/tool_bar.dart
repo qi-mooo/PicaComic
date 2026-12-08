@@ -547,6 +547,8 @@ extension ToolBar on ComicReadingPage {
                               iconSize: 25,
                             ),
                           ),
+                        ...buildTranslationControls(
+                            comicReadingPageLogic, context),
                         Padding(
                           padding: const EdgeInsets.fromLTRB(10, 0, 10, 0),
                           child: _buildToolIconButton(
@@ -576,6 +578,203 @@ extension ToolBar on ComicReadingPage {
         ),
       ),
     );
+  }
+
+  ({List<String> cacheKeys, InpaintMode mode})? _currentTranslationTargets(
+      ComicReadingPageLogic logic) {
+    if (!ImageTranslationService.enabledFor(
+            logic.data.id, logic.data.sourceKey) ||
+        logic.urls.isEmpty) {
+      return null;
+    }
+
+    var pages = <int>{};
+    if (logic.isContinuousMode) {
+      for (var position in logic.itemScrollListener.itemPositions.value) {
+        var page = position.index + 1;
+        if (page >= 1 && page <= logic.urls.length) pages.add(page);
+      }
+    }
+    if (pages.isEmpty && logic.index >= 1 && logic.index <= logic.urls.length) {
+      pages.add(logic.index);
+      if (logic.readingMethod.isTwoPage &&
+          !(logic.index == 1 && logic.singlePageForFirstScreen) &&
+          logic.index < logic.urls.length) {
+        pages.add(logic.index + 1);
+      }
+    }
+    if (pages.isEmpty) return null;
+
+    var data = logic.data;
+    var eid = data.hasEp
+        ? data.eps?.keys.elementAtOrNull(logic.order - 1) ?? '0'
+        : '0';
+    return (
+      cacheKeys: [
+        for (var page in pages)
+          ImageTranslationService.cacheKeyFor(
+              data.sourceKey, data.id, eid, page),
+      ],
+      mode: TranslationConfig.of(data.id, data.sourceKey).mode,
+    );
+  }
+
+  /// 与 Venera 一致：原图/译文切换、失败重试和当前屏幕页面的翻译进度。
+  List<Widget> buildTranslationControls(
+      ComicReadingPageLogic logic, BuildContext context) {
+    if (!ImageTranslationService.enabledFor(
+        logic.data.id, logic.data.sourceKey)) {
+      return const [];
+    }
+    var service = ImageTranslationService.instance;
+    var targets = _currentTranslationTargets(logic);
+    var widgets = <Widget>[];
+
+    widgets.add(
+      Padding(
+        padding: const EdgeInsets.fromLTRB(10, 0, 0, 0),
+        child: _buildToolIconButton(
+          context: context,
+          tooltip: logic.showOriginalPages
+              ? "Show translated".tl
+              : "Show original".tl,
+          icon:
+              logic.showOriginalPages ? Icons.translate : Icons.image_outlined,
+          onPressed: logic.toggleShowOriginalPages,
+        ),
+      ),
+    );
+
+    if (targets != null && !logic.showOriginalPages) {
+      PageTranslationStatus statusOf(String key) =>
+          service.statusOf(key, targets.mode);
+      var failed = [
+        for (var key in targets.cacheKeys)
+          if (statusOf(key) == PageTranslationStatus.failed) key,
+      ];
+      if (failed.isNotEmpty) {
+        widgets.add(
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 0, 0, 0),
+            child: Tooltip(
+              message: service.errorOf(failed.first, targets.mode) ??
+                  "Translation failed".tl,
+              child: IconButton(
+                icon: Icon(
+                  Icons.error_outline,
+                  color: Theme.of(context).colorScheme.error,
+                ),
+                onPressed: () => _retryTranslation(logic, failed, targets.mode),
+              ),
+            ),
+          ),
+        );
+      } else if (targets.cacheKeys.any(
+        (key) => statusOf(key) == PageTranslationStatus.translating,
+      )) {
+        widgets.add(
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 12),
+            child: SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+          ),
+        );
+      }
+      final retranslateKey = targets.cacheKeys
+          .where((key) => statusOf(key) == PageTranslationStatus.translated)
+          .firstOrNull;
+      if (retranslateKey != null) {
+        widgets.add(
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 0, 0, 0),
+            child: _buildToolIconButton(
+              context: context,
+              tooltip: 'Re-translate this page'.tl,
+              icon: Icons.g_translate_rounded,
+              onPressed: () => showConfirmDialog(
+                context: context,
+                title: 'Re-translate this page'.tl,
+                content:
+                    'Translate this page again? A paid service may charge for this request.'
+                        .tl,
+                onConfirm: () => _retranslateTranslation(logic, retranslateKey),
+              ),
+            ),
+          ),
+        );
+      }
+    }
+    return widgets;
+  }
+
+  Future<void> _retranslateTranslation(
+    ComicReadingPageLogic logic,
+    String cacheKey,
+  ) async {
+    final data = logic.data;
+    final eid = data.hasEp
+        ? data.eps?.keys.elementAtOrNull(logic.order - 1) ?? '0'
+        : '0';
+    var page = 0;
+    for (var i = 1; i <= logic.urls.length; i++) {
+      if (ImageTranslationService.cacheKeyFor(
+              data.sourceKey, data.id, eid, i) ==
+          cacheKey) {
+        page = i;
+        break;
+      }
+    }
+    if (page == 0) return;
+    final provider = data.createImageProvider(
+      logic.order,
+      page - 1,
+      logic.urls[page - 1],
+    );
+    if (provider is! TranslatedImageProvider) return;
+    final service = ImageTranslationService.instance;
+    try {
+      final bytes = await provider.loadOriginal();
+      final replaced = await service.retranslatePage(
+        cacheKey,
+        '${data.id}@${data.sourceKey}',
+        bytes,
+        provider.translationConfig,
+        chapter: ImageTranslationService.chapterIdentity(
+          cid: data.id,
+          sourceKey: data.sourceKey,
+          eid: eid,
+          config: provider.translationConfig,
+          comicTitle: data.title,
+          comicCover: data.historyCover,
+          chapterTitle: data.hasEp
+              ? data.eps?.values.elementAtOrNull(logic.order - 1) ?? data.title
+              : data.title,
+        ),
+        legacyCacheKey: provider.legacyTranslationKey,
+      );
+      if (!replaced) {
+        showToast(message: 'No translatable text found on this page'.tl);
+      }
+    } catch (e) {
+      showToast(message: '${'Translation failed'.tl}: $e');
+    }
+  }
+
+  void _retryTranslation(
+      ComicReadingPageLogic logic, List<String> cacheKeys, InpaintMode mode) {
+    var service = ImageTranslationService.instance;
+    var error = service.errorOf(cacheKeys.first, mode);
+    for (var key in cacheKeys) {
+      service.clearFailure(key, mode);
+    }
+    PaintingBinding.instance.imageCache.clear();
+    PaintingBinding.instance.imageCache.clearLiveImages();
+    logic.refreshTranslatedImages();
+    logic.update(["ToolBar"]);
+    if (error != null) showToast(message: error);
   }
 
   bool _shouldShowChapterComments() {

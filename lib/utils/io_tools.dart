@@ -12,12 +12,15 @@ import 'package:flutter_file_dialog/flutter_file_dialog.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/comic_source/comic_source.dart';
+import 'package:pica_comic/foundation/comic_details_cache.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/cache_manager.dart';
 import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/foundation/image_translation/translation_store.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/platform_utils.dart';
+import 'package:pica_comic/foundation/sqlite_connection.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/download_model.dart';
@@ -351,6 +354,8 @@ Future<String?> _exportData(String path, String appdataString,
     encode.addFile(file.uri.pathSegments.last, file.path);
     var localFavorite = File("$path${pathSep}local_favorite.db");
     var history = File("$path${pathSep}history.db");
+    var translationStore = File("$path${pathSep}image_translation.db");
+    var detailsCache = File("$path${pathSep}details_cache.db");
     var localComicFolders = File("$path${pathSep}local_comic_folders.json");
     var localAddComicUi = File("$path${pathSep}local_add_comic_ui.json");
     var localAddComic = Directory("$path${pathSep}local_add_comic");
@@ -372,6 +377,12 @@ Future<String?> _exportData(String path, String appdataString,
     encode.addFile(
         localFavorite.name, localFavorite.path.replaceAll("\\", "/"));
     encode.addFile(history.name, history.path);
+    if (translationStore.existsSync()) {
+      encode.addFile(translationStore.name, translationStore.path);
+    }
+    if (detailsCache.existsSync()) {
+      encode.addFile(detailsCache.name, detailsCache.path);
+    }
     encode.addFile(localComicFolders.name, localComicFolders.path);
     encode.addFile(localAddComicUi.name, localAddComicUi.path);
     encode.addFile('cookies.db', "$path/cookies.db");
@@ -416,7 +427,10 @@ Future<String?> _exportData(String path, String appdataString,
     if (localAddComicMarker.existsSync()) {
       localAddComicMarker.deleteSync();
     }
-    for (final markerName in ['chapter_comments.marker', 'comic_comments.marker']) {
+    for (final markerName in [
+      'chapter_comments.marker',
+      'comic_comments.marker'
+    ]) {
       final marker = File("$path${pathSep}$markerName");
       if (marker.existsSync()) {
         marker.deleteSync();
@@ -431,6 +445,26 @@ Future<String> exportDataToFile(bool includeDownload, String outPath) async {
   try {
     var appdataString = const JsonEncoder().convert(appdata.toJson());
     var downloadPath = includeDownload ? DownloadManager().path : null;
+    var translationStorePath = "$path${pathSep}image_translation.db";
+    if (File(translationStorePath).existsSync()) {
+      try {
+        await DatabaseGateway.instance.isolateOp(translationStorePath, (db) {
+          db.execute('PRAGMA wal_checkpoint(TRUNCATE);');
+        });
+      } catch (e, s) {
+        Log.warning('Export Data', 'Failed to checkpoint translations: $e\n$s');
+      }
+    }
+    var detailsCachePath = "$path${pathSep}details_cache.db";
+    if (File(detailsCachePath).existsSync()) {
+      try {
+        await DatabaseGateway.instance.isolateOp(detailsCachePath, (db) {
+          db.execute('PRAGMA wal_checkpoint(TRUNCATE);');
+        });
+      } catch (e, s) {
+        Log.warning('Export Data', 'Failed to checkpoint details cache: $e\n$s');
+      }
+    }
     var res = await compute<List<String?>, String?>(
         (message) =>
             _exportData(message[0]!, message[1]!, message[2], message[3]!),
@@ -571,11 +605,12 @@ Future<bool> importData([String? filePath]) async {
   }
   SingleInstanceCookieJar.instance?.dispose();
   DownloadManager().dispose();
+  ComicDetailsCache().close();
   String data = '';
   try {
     data = await compute<List<String>, String>((data) async {
       var path = data[0];
-      await extractPortableZipFile(data[1], "$path/dataTemp");
+      await extractZipFile(data[1], "$path/dataTemp");
       _flattenExtractedRoot("$path/dataTemp");
       var downloadPath = Directory(data[2]);
       List<FileSystemEntity> contents = Directory("$path/dataTemp").listSync();
@@ -625,6 +660,10 @@ Future<bool> importData([String? filePath]) async {
       var history = File('$path/dataTemp/history.db');
       if (history.existsSync()) {
         history.copySync('$path/history_temp.db');
+      }
+      var detailsCache = File('$path/dataTemp/details_cache.db');
+      if (detailsCache.existsSync()) {
+        detailsCache.copySync('$path/details_cache.db');
       }
       var localComicFolders = File('$path/dataTemp/local_comic_folders.json');
       if (localComicFolders.existsSync()) {
@@ -683,6 +722,13 @@ Future<bool> importData([String? filePath]) async {
       appdata.settings[46],
       (enableCheck ? "1" : "0")
     ]);
+    var translationStoreFile = File("$path/dataTemp/image_translation.db");
+    if (await translationStoreFile.exists()) {
+      if (!TranslationStore().isInitialized) {
+        await TranslationStore().init();
+      }
+      await TranslationStore().mergeFrom(translationStoreFile.path);
+    }
   } catch (e, s) {
     Log.error("importData", "$e\n$s");
     return false;

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -40,7 +41,6 @@ import 'package:pica_comic/utils/private_library_archive.dart';
 import 'package:pica_comic/network/private_library_client.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
-
 
 enum DownloadSortType {
   time(0),
@@ -149,6 +149,8 @@ extension ReadComic on DownloadedItem {
             data.title,
             ComicSource.find(comic.sourceKey),
             comic.chapters,
+            sourceKey: comic.sourceKey,
+            downloadId: comic.id,
           ),
           ep == null ? history.page : 0,
           ep ?? history.ep,
@@ -246,90 +248,16 @@ class DownloadPageLogic extends StateController {
   }
 
   void searchByTag() {
-    // 添加调试日志
-    print('开始执行标签搜索: tagKeyword = $tagKeyword');
-    print('搜索前漫画总数: ${baseComics.length}');
-
-    List<DownloadedItem> filteredComics;
-    if (tagKeyword.isEmpty) {
-      print('标签关键词为空，显示所有漫画');
-      filteredComics = List.from(baseComics);
-    } else {
-      filteredComics = baseComics
-          .where((comic) => comic.tags.any((t) =>
-              t.toLowerCase().contains(tagKeyword.toLowerCase()) ||
-              t.translateTagsToCN
-                  .toLowerCase()
-                  .contains(tagKeyword.toLowerCase()))) // 支持中英文标签搜索
-          .toList();
-      print('找到 ${filteredComics.length} 个匹配的漫画');
-    }
-
-    // 处理分页
-    if (isPaginationMode) {
-      if (tagKeyword != _lastTagKeyword) {
-        resetPagination();
-        _lastTagKeyword = tagKeyword;
-      }
-      maxPage = (filteredComics.length / pageSize).ceil();
-      int startIndex = (currentPage - 1) * pageSize;
-      int endIndex = startIndex + pageSize;
-      if (endIndex > filteredComics.length) {
-        endIndex = filteredComics.length;
-      }
-      comics = filteredComics.sublist(startIndex, endIndex);
-    } else {
-      comics = filteredComics;
-    }
-
-    // 同步selected数组长度
-    resetSelected(comics.length);
-
-    print('重置分页，更新UI');
+    final keywordChanged = tagKeyword != _lastTagKeyword;
+    _lastTagKeyword = tagKeyword;
+    applyFilters(resetPage: keywordChanged);
     update();
   }
 
   void searchByCategory() {
-    // 添加调试日志
-    print('开始执行分类搜索: categoryKeyword = $categoryKeyword');
-    print('搜索前漫画总数: ${baseComics.length}');
-
-    List<DownloadedItem> filteredComics;
-    if (categoryKeyword.isEmpty) {
-      print('分类关键词为空，显示所有漫画');
-      filteredComics = List.from(baseComics);
-    } else {
-      filteredComics = baseComics.where((comic) {
-        return comic._displayCategories.any((c) =>
-            c.toLowerCase().contains(categoryKeyword.toLowerCase()) ||
-            c.translateTagsToCN
-                .toLowerCase()
-                .contains(categoryKeyword.toLowerCase()));
-      }).toList();
-      print('找到 ${filteredComics.length} 个匹配的漫画');
-    }
-
-    // 处理分页
-    if (isPaginationMode) {
-      if (categoryKeyword != _lastCategoryKeyword) {
-        resetPagination();
-        _lastCategoryKeyword = categoryKeyword;
-      }
-      maxPage = (filteredComics.length / pageSize).ceil();
-      int startIndex = (currentPage - 1) * pageSize;
-      int endIndex = startIndex + pageSize;
-      if (endIndex > filteredComics.length) {
-        endIndex = filteredComics.length;
-      }
-      comics = filteredComics.sublist(startIndex, endIndex);
-    } else {
-      comics = filteredComics;
-    }
-
-    // 同步selected数组长度
-    resetSelected(comics.length);
-
-    print('重置分页，更新UI');
+    final keywordChanged = categoryKeyword != _lastCategoryKeyword;
+    _lastCategoryKeyword = categoryKeyword;
+    applyFilters(resetPage: keywordChanged);
     update();
   }
 
@@ -375,50 +303,11 @@ class DownloadPageLogic extends StateController {
   }
 
   void find() {
-    // 只有在搜索模式下才执行查找
     if (!searchMode) return;
 
-    // 保存旧关键词用于比较
-    String oldKeyword = keyword_;
-
-    if (keyword == keyword_) {
-      return;
-    }
+    final keywordChanged = keyword != keyword_;
     keyword_ = keyword;
-    comics.clear();
-    List<DownloadedItem> filteredComics;
-
-    if (keyword == "") {
-      filteredComics = baseComics;
-    } else {
-      filteredComics = [];
-      for (var element in baseComics) {
-        if (element.name.toLowerCase().contains(keyword) ||
-            element.subTitle.toLowerCase().contains(keyword)) {
-          filteredComics.add(element);
-        }
-      }
-    }
-
-    // 处理分页
-    if (isPaginationMode) {
-      if (keyword != oldKeyword) {
-        resetPagination();
-      }
-      maxPage = (filteredComics.length / pageSize).ceil();
-      int startIndex = (currentPage - 1) * pageSize;
-      int endIndex = startIndex + pageSize;
-      if (endIndex > filteredComics.length) {
-        endIndex = filteredComics.length;
-      }
-      comics = filteredComics.sublist(startIndex, endIndex);
-    } else {
-      comics = filteredComics;
-    }
-
-    resetSelected(comics.length);
-
-    // 更新UI
+    applyFilters(resetPage: keywordChanged);
     update();
   }
 
@@ -441,49 +330,59 @@ class DownloadPageLogic extends StateController {
     selectedNum = 0;
   }
 
-  /// 更新下载类型筛选
+  /// 更新下载类型筛选，保留当前搜索模式和关键词。
   void updateDownloadTypeFilter(DownloadType? type) {
     downloadTypeFilter = type;
-
-    // 重置所有搜索状态
-    searchMode = false;
-    tagSearchMode = false;
-    categorySearchMode = false;
-    searchInit = false;
-
-    // 清空搜索输入框
-    searchController?.clear();
-    keyword = "";
-    tagKeyword = "";
-    categoryKeyword = "";
-
-    // 重置分页
-    resetPagination();
-
-    // 重新应用筛选
-    applyTypeFilter();
+    applyFilters(resetPage: true);
     update();
   }
 
-  /// 应用类型筛选
-  void applyTypeFilter() {
-    List<DownloadedItem> filteredComics = baseComics;
-
-    // 应用类型筛选
-    if (downloadTypeFilter != null) {
-      filteredComics = filteredComics
-          .where((comic) => comic._displayType == downloadTypeFilter)
-          .toList();
+  /// 先应用漫画源筛选，再应用当前搜索条件。
+  void applyFilters({bool resetPage = false}) {
+    if (resetPage) {
+      resetPagination();
     }
 
-    // 处理分页
+    Iterable<DownloadedItem> filtered = baseComics;
+    if (downloadTypeFilter != null) {
+      filtered =
+          filtered.where((comic) => comic._displayType == downloadTypeFilter);
+    }
+
+    if (tagSearchMode) {
+      final query = tagKeyword.toLowerCase();
+      if (query.isNotEmpty) {
+        filtered = filtered.where((comic) => comic.tags.any((tag) =>
+            tag.toLowerCase().contains(query) ||
+            tag.translateTagsToCN.toLowerCase().contains(query)));
+      }
+    } else if (categorySearchMode) {
+      final query = categoryKeyword.toLowerCase();
+      if (query.isNotEmpty) {
+        filtered = filtered.where((comic) => comic._displayCategories.any(
+            (category) =>
+                category.toLowerCase().contains(query) ||
+                category.translateTagsToCN.toLowerCase().contains(query)));
+      }
+    } else if (searchMode) {
+      final query = keyword.toLowerCase();
+      if (query.isNotEmpty) {
+        filtered = filtered.where((comic) =>
+            comic.name.toLowerCase().contains(query) ||
+            comic.subTitle.toLowerCase().contains(query));
+      }
+    }
+
+    final filteredComics = filtered.toList();
     if (isPaginationMode) {
       maxPage = (filteredComics.length / pageSize).ceil();
-      int startIndex = (currentPage - 1) * pageSize;
-      int endIndex = startIndex + pageSize;
-      if (endIndex > filteredComics.length) {
-        endIndex = filteredComics.length;
+      if (currentPage > maxPage) {
+        currentPage = maxPage > 0 ? maxPage : 1;
       }
+      final startIndex = (currentPage - 1) * pageSize;
+      final endIndex = startIndex + pageSize > filteredComics.length
+          ? filteredComics.length
+          : startIndex + pageSize;
       comics = filteredComics.sublist(startIndex, endIndex);
     } else {
       comics = filteredComics;
@@ -580,6 +479,7 @@ class _DownloadPageState extends State<DownloadPage> {
   void initState() {
     super.initState();
     logic = DownloadPageLogic();
+    logic.downloadTypeFilter = null;
     logic.initSearchController();
   }
 
@@ -1081,6 +981,7 @@ class _DownloadPageState extends State<DownloadPage> {
               logic.searchInit = false;
               logic.searchController?.clear();
               logic.keyword = '';
+              logic.applyFilters();
               logic.update();
             } else {
               logic.searchMode = true;
@@ -1101,6 +1002,7 @@ class _DownloadPageState extends State<DownloadPage> {
             if (!logic.tagSearchMode) {
               logic.tagSearchMode = true;
               logic.searchMode = false;
+              logic.categorySearchMode = false;
               logic.searchInit = true;
               logic.searchController?.text = logic.tagKeyword;
               logic.searchController?.selection = TextSelection.fromPosition(
@@ -1114,6 +1016,7 @@ class _DownloadPageState extends State<DownloadPage> {
                   List.generate(logic.comics.length, (index) => false);
               logic.selectedNum = 0;
               logic.searchController?.text = '';
+              logic.applyFilters();
               logic.update();
             }
           },
@@ -1140,6 +1043,7 @@ class _DownloadPageState extends State<DownloadPage> {
                   List.generate(logic.comics.length, (index) => false);
               logic.selectedNum = 0;
               logic.searchController?.text = '';
+              logic.applyFilters();
               logic.update();
             }
           },
@@ -1241,7 +1145,6 @@ class _DownloadPageState extends State<DownloadPage> {
   }
 
   Widget buildComicsSliver(BuildContext context, DownloadPageLogic logic) {
-    logic.find();
     final comics = logic.comics;
 
     return SliverGrid(
@@ -1274,135 +1177,7 @@ class _DownloadPageState extends State<DownloadPage> {
     }
     logic.baseComics = DownloadManager().getAll(order, direction);
 
-    // 处理分页
-    if (logic.isPaginationMode) {
-      // 使用完整的搜索结果计算分页
-      List<DownloadedItem> fullResultComics;
-      if (logic.tagSearchMode) {
-        // 标签搜索模式下使用标签搜索结果
-        if (logic.tagKeyword.isEmpty) {
-          fullResultComics = logic.baseComics;
-        } else {
-          fullResultComics = logic.baseComics
-              .where((comic) => comic.tags.any((t) =>
-                  t.toLowerCase().contains(logic.tagKeyword.toLowerCase()) ||
-                  t.translateTagsToCN
-                      .toLowerCase()
-                      .contains(logic.tagKeyword.toLowerCase()))) // 支持中英文标签搜索
-              .toList();
-        }
-      } else if (logic.categorySearchMode) {
-        // 分类搜索模式下使用分类搜索结果
-        if (logic.categoryKeyword.isEmpty) {
-          fullResultComics = logic.baseComics;
-        } else {
-          fullResultComics = logic.baseComics.where((comic) {
-            return comic._displayCategories.any((c) =>
-                c.toLowerCase().contains(logic.categoryKeyword.toLowerCase()) ||
-                c.translateTagsToCN
-                    .toLowerCase()
-                    .contains(logic.categoryKeyword.toLowerCase()));
-          }).toList();
-        }
-      } else if (logic.searchMode) {
-        // 普通搜索模式下使用普通搜索结果
-        if (logic.keyword.isEmpty) {
-          fullResultComics = logic.baseComics;
-        } else {
-          fullResultComics = logic.baseComics
-              .where((comic) =>
-                  comic.name
-                      .toLowerCase()
-                      .contains(logic.keyword.toLowerCase()) ||
-                  comic.subTitle
-                      .toLowerCase()
-                      .contains(logic.keyword.toLowerCase()))
-              .toList();
-        }
-      } else {
-        // 默认使用所有漫画
-        if (logic.downloadTypeFilter != null) {
-          fullResultComics = logic.baseComics
-              .where((element) =>
-                  element._displayType == logic.downloadTypeFilter)
-              .toList();
-        } else {
-          fullResultComics = logic.baseComics;
-        }
-      }
-
-      // 计算最大页数
-      logic.maxPage = (fullResultComics.length / logic.pageSize).ceil();
-
-      // 确保当前页码不超出范围
-      if (logic.currentPage > logic.maxPage) {
-        logic.currentPage = logic.maxPage > 0 ? logic.maxPage : 1;
-      }
-
-      // 计算当前页数据范围
-      int startIndex = (logic.currentPage - 1) * logic.pageSize;
-      int endIndex = startIndex + logic.pageSize;
-      if (endIndex > fullResultComics.length) {
-        endIndex = fullResultComics.length;
-      }
-
-      // 更新当前页数据
-      logic.comics = fullResultComics.sublist(startIndex, endIndex);
-    } else {
-      // 非分页模式下的搜索处理
-      if (logic.tagSearchMode) {
-        // 标签搜索模式下使用标签搜索结果
-        if (logic.tagKeyword.isEmpty) {
-          logic.comics = logic.baseComics.toList();
-        } else {
-          logic.comics = logic.baseComics
-              .where((comic) => comic.tags.any((t) =>
-                  t.toLowerCase().contains(logic.tagKeyword.toLowerCase()) ||
-                  t.translateTagsToCN
-                      .toLowerCase()
-                      .contains(logic.tagKeyword.toLowerCase()))) // 支持中英文标签搜索
-              .toList();
-        }
-      } else if (logic.categorySearchMode) {
-        // 分类搜索模式下使用分类搜索结果
-        if (logic.categoryKeyword.isEmpty) {
-          logic.comics = logic.baseComics.toList();
-        } else {
-          logic.comics = logic.baseComics.where((comic) {
-            return comic._displayCategories.any((c) =>
-                c.toLowerCase().contains(logic.categoryKeyword.toLowerCase()) ||
-                c.translateTagsToCN
-                    .toLowerCase()
-                    .contains(logic.categoryKeyword.toLowerCase()));
-          }).toList();
-        }
-      } else if (logic.searchMode) {
-        // 普通搜索模式下使用普通搜索结果
-        if (logic.keyword.isEmpty) {
-          logic.comics = logic.baseComics.toList();
-        } else {
-          logic.comics = logic.baseComics
-              .where((comic) =>
-                  comic.name
-                      .toLowerCase()
-                      .contains(logic.keyword.toLowerCase()) ||
-                  comic.subTitle
-                      .toLowerCase()
-                      .contains(logic.keyword.toLowerCase()))
-              .toList();
-        }
-      } else {
-        // 默认使用所有漫画
-        logic.comics = logic.baseComics
-            .where((comic) =>
-                logic.downloadTypeFilter == null ||
-                comic._displayType == logic.downloadTypeFilter)
-            .toList();
-      }
-    }
-
-    // 重新初始化selected数组，确保其长度与当前显示的comics数组长度一致
-    logic.resetSelected(logic.comics.length);
+    logic.applyFilters();
   }
 
   Future<void> export(DownloadPageLogic logic) async {
@@ -2107,7 +1882,7 @@ class _DownloadPageState extends State<DownloadPage> {
     }
 
     // 添加漫画源筛选按钮
-    if (!logic.selecting && !logic.searchMode) {
+    if (!logic.selecting) {
       actions.add(
         Builder(
           builder: (buttonContext) => Tooltip(
@@ -2148,6 +1923,7 @@ class _DownloadPageState extends State<DownloadPage> {
                 // 切换到标签搜索模式
                 logic.tagSearchMode = true;
                 logic.searchMode = false;
+                logic.categorySearchMode = false;
                 logic.searchInit = true;
                 // 同步标签关键词到搜索控制器
                 logic.searchController?.text = logic.tagKeyword;
@@ -2166,6 +1942,7 @@ class _DownloadPageState extends State<DownloadPage> {
                     List.generate(logic.comics.length, (index) => false);
                 logic.selectedNum = 0;
                 logic.searchController?.text = '';
+                logic.applyFilters();
                 // 退出搜索模式时保留当前页面，不调用会重置分页的refresh()
                 // 只更新UI而不重置分页信息
                 logic.update();
@@ -2201,6 +1978,7 @@ class _DownloadPageState extends State<DownloadPage> {
                     List.generate(logic.comics.length, (index) => false);
                 logic.selectedNum = 0;
                 logic.searchController?.text = '';
+                logic.applyFilters();
                 // 退出搜索模式时保留当前页面，不调用会重置分页的refresh()
                 // 只更新UI而不重置分页信息
                 logic.update();
@@ -2252,6 +2030,7 @@ class _DownloadPageState extends State<DownloadPage> {
                 logic.searchController?.clear();
                 // 重置搜索关键词
                 logic.keyword = '';
+                logic.applyFilters();
                 // 退出搜索模式时保留当前页面，不调用会重置分页的refresh()
                 // 只更新UI而不重置分页信息
                 logic.update();
@@ -2540,7 +2319,7 @@ class _DownloadedComicInfoViewState extends State<DownloadedComicInfoView>
   List<String> eps = [];
   List<int> downloadedEps = [];
   List<int> _visibleEpIndexes = [];
-  late final comic = widget.item;
+  late DownloadedItem comic = widget.item;
 
   ComicChapters? _chapters;
   int _selectedGroupIndex = 0;
@@ -2555,7 +2334,9 @@ class _DownloadedComicInfoViewState extends State<DownloadedComicInfoView>
   void initState() {
     super.initState();
     _initFromStored();
-    _fetchLatestEps();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _fetchLatestEps();
+    });
   }
 
   /// 从已存储的下载项初始化章节信息
@@ -2597,7 +2378,8 @@ class _DownloadedComicInfoViewState extends State<DownloadedComicInfoView>
   Future<void> _fetchLatestEps() async {
     setState(() => _loadingEps = true);
     try {
-      if (comic is! DownloadedComic && comic is! DownloadedJmComic &&
+      if (comic is! DownloadedComic &&
+          comic is! DownloadedJmComic &&
           comic is! CustomDownloadedItem) {
         return;
       }
@@ -2610,7 +2392,8 @@ class _DownloadedComicInfoViewState extends State<DownloadedComicInfoView>
         showToast(message: '漫画源不支持加载详情'.tl);
         return;
       }
-      final res = await source.loadComicInfo!(ComicCommentsHelper.getComicId(comic));
+      final res =
+          await source.loadComicInfo!(ComicCommentsHelper.getComicId(comic));
       if (!mounted) return;
       if (res.error) throw res.errorMessageWithoutNull;
       if (!identical(source, ComicSource.find(source.key))) {
@@ -2620,8 +2403,8 @@ class _DownloadedComicInfoViewState extends State<DownloadedComicInfoView>
       if (newChapters == null || newChapters.length == 0) return;
       if (comic is DownloadedComic) {
         var c = comic as DownloadedComic;
-        var newEps = newChapters.titles.toList();
         var oldEps = c.eps;
+        var newEps = _preserveDownloaded(newChapters.titles.toList(), oldEps);
         setState(() {
           _refreshVisibleEpisodes(allEps: newEps);
         });
@@ -2637,12 +2420,13 @@ class _DownloadedComicInfoViewState extends State<DownloadedComicInfoView>
             throw '章节顺序已变化，已保留旧下载章节'.tl;
           }
         }
-        var newEps = newChapters.titles.toList();
         var oldEps = c.eps;
+        var newEps = _preserveDownloaded(newChapters.titles.toList(), oldEps);
         setState(() {
           _refreshVisibleEpisodes(allEps: newEps);
         });
-        if (!_listEquals(newEps, oldEps) || c.comic.series.length != ids.length) {
+        if (!_listEquals(newEps, oldEps) ||
+            c.comic.series.length != ids.length) {
           c.comic.epNames = newEps;
           c.comic.series = {
             for (int i = 0; i < ids.length; i++) i + 1: ids[i],
@@ -2651,32 +2435,184 @@ class _DownloadedComicInfoViewState extends State<DownloadedComicInfoView>
         }
       } else if (comic is CustomDownloadedItem) {
         var c = comic as CustomDownloadedItem;
-        var newEps = newChapters.titles.toList();
-        var oldEps = c.eps;
-        setState(() {
-          _refreshVisibleEpisodes(allEps: newEps, chapters: newChapters);
-          _buildTabController();
-        });
-        bool epsChanged = !_listEquals(newEps, oldEps);
-        bool subIdMissing = c.subId == null && res.data.subId != null;
-        if (epsChanged || subIdMissing) {
-          var json = c.toJson();
-          if (epsChanged) {
-            json["chapters"] = newChapters.toJson();
-          }
+        final merged = _preserveDownloadedChapters(
+            newChapters, c.chapters, c.downloadedEps);
+        final mergedChapters = merged.chapters;
+        final newEps = mergedChapters.titles.toList();
+        final chaptersChanged = c.chapters == null ||
+            jsonEncode(c.chapters!.toJson()) !=
+                jsonEncode(mergedChapters.toJson());
+        final downloadedChanged =
+            !_listEquals(c.downloadedEps, merged.downloadedEps);
+        final subIdMissing = c.subId == null && res.data.subId != null;
+
+        if (downloadedChanged) {
+          _moveDownloadedEpisodes(c, merged.moves);
+        }
+        if (chaptersChanged || downloadedChanged || subIdMissing) {
+          final json = c.toJson();
+          json["chapters"] = mergedChapters.toJson();
+          json["downloadedEps"] = merged.downloadedEps;
           if (res.data.subId != null) {
             json["subId"] = res.data.subId;
           }
-          var updated = CustomDownloadedItem.fromJson(json);
+          final updated = CustomDownloadedItem.fromJson(json);
           updated.time = c.time;
           updated.directory = c.directory;
-          _persistComic(updated);
+          DownloadManager().updateComic(updated);
+          comic = updated;
+          final index =
+              widget.logic.comics.indexWhere((item) => item.id == updated.id);
+          if (index != -1) widget.logic.comics[index] = updated;
         }
+        setState(() {
+          downloadedEps = merged.downloadedEps;
+          _refreshVisibleEpisodes(allEps: newEps, chapters: mergedChapters);
+          _buildTabController();
+        });
       }
     } catch (e) {
       if (mounted) showToast(message: e.toString());
     } finally {
       if (mounted) setState(() => _loadingEps = false);
+    }
+  }
+
+  List<T> _preserveDownloaded<T>(List<T> latest, List<T> stored) {
+    final result = latest.toList();
+    for (final index in comic.downloadedEps) {
+      if (index < 0 || index >= stored.length) continue;
+      while (result.length <= index) {
+        result.add(stored[result.length]);
+      }
+      result[index] = stored[index];
+    }
+    return result;
+  }
+
+  ({
+    ComicChapters chapters,
+    List<int> downloadedEps,
+    Map<int, int> moves,
+  }) _preserveDownloadedChapters(
+      ComicChapters latest, ComicChapters? stored, List<int> downloadedEps) {
+    if (stored == null) {
+      return (
+        chapters: latest,
+        downloadedEps: downloadedEps.toList(),
+        moves: const {},
+      );
+    }
+
+    List<({String? group, String id, String title})> entries(
+        ComicChapters chapters) {
+      if (!chapters.isGrouped) {
+        return [
+          for (final entry in chapters.allChapters.entries)
+            (group: null, id: entry.key, title: entry.value),
+        ];
+      }
+      return [
+        for (final group in chapters.groups)
+          for (final entry in chapters.getGroup(group).entries)
+            (group: group, id: entry.key, title: entry.value),
+      ];
+    }
+
+    final storedEntries = entries(stored);
+    final downloaded = <String, ({String? group, int index, String title})>{};
+    for (final index in downloadedEps) {
+      if (index < 0 || index >= storedEntries.length) continue;
+      final entry = storedEntries[index];
+      downloaded[entry.id] =
+          (group: entry.group, index: index, title: entry.title);
+    }
+
+    final matched = <String>{};
+    final groups = <String, Map<String, String>>{};
+    if (latest.isGrouped) {
+      for (final group in latest.groups) {
+        final chapters = <String, String>{};
+        for (final entry in latest.getGroup(group).entries) {
+          final old = downloaded[entry.key];
+          chapters[entry.key] = old?.title ?? entry.value;
+          if (old != null) matched.add(entry.key);
+        }
+        groups[group] = chapters;
+      }
+      for (final entry in downloaded.entries) {
+        if (matched.contains(entry.key)) continue;
+        final storedGroup = entry.value.group;
+        final group = storedGroup != null && groups.containsKey(storedGroup)
+            ? storedGroup
+            : groups.keys.last;
+        groups[group]![entry.key] = entry.value.title;
+      }
+    } else {
+      final chapters = <String, String>{};
+      for (final entry in latest.allChapters.entries) {
+        final old = downloaded[entry.key];
+        chapters[entry.key] = old?.title ?? entry.value;
+        if (old != null) matched.add(entry.key);
+      }
+      for (final entry in downloaded.entries) {
+        if (!matched.contains(entry.key)) {
+          chapters[entry.key] = entry.value.title;
+        }
+      }
+      groups[""] = chapters;
+    }
+
+    final merged = latest.isGrouped
+        ? ComicChapters.grouped(groups)
+        : ComicChapters(groups[""]!);
+    final ids = merged.ids.toList();
+    final newIndexes = <String, int>{
+      for (int i = 0; i < ids.length; i++) ids[i]: i,
+    };
+    final newDownloadedEps = <int>[];
+    final moves = <int, int>{};
+    for (final entry in downloaded.entries) {
+      final oldIndex = entry.value.index;
+      final newIndex = newIndexes[entry.key];
+      if (newIndex == null) continue;
+      newDownloadedEps.add(newIndex);
+      if (oldIndex != newIndex) moves[oldIndex] = newIndex;
+    }
+    newDownloadedEps.sort();
+    return (
+      chapters: merged,
+      downloadedEps: newDownloadedEps,
+      moves: moves,
+    );
+  }
+
+  void _moveDownloadedEpisodes(
+      CustomDownloadedItem comic, Map<int, int> moves) {
+    if (moves.isEmpty) return;
+    final manager = DownloadManager();
+    final root =
+        "${manager.path}/${comic.directory ?? manager.getDirectory(comic.id)}";
+    final temporary = <int, Directory>{};
+    for (final oldIndex in moves.keys) {
+      final source = Directory("$root/${oldIndex + 1}");
+      final temp = Directory("$root/.chapter_refresh_${oldIndex + 1}");
+      if (!source.existsSync() || temp.existsSync()) {
+        throw '下载章节目录更新失败'.tl;
+      }
+      temporary[oldIndex] = temp;
+    }
+    for (final newIndex in moves.values) {
+      if (!moves.containsKey(newIndex) &&
+          Directory("$root/${newIndex + 1}").existsSync()) {
+        throw '下载章节目录更新失败'.tl;
+      }
+    }
+    for (final oldIndex in moves.keys) {
+      Directory("$root/${oldIndex + 1}").renameSync(temporary[oldIndex]!.path);
+    }
+    for (final entry in moves.entries) {
+      temporary[entry.key]!.renameSync("$root/${entry.value + 1}");
     }
   }
 
@@ -2690,7 +2626,7 @@ class _DownloadedComicInfoViewState extends State<DownloadedComicInfoView>
   }
 
   /// 比较两个章节列表是否相同
-  bool _listEquals(List<String> a, List<String> b) {
+  bool _listEquals<T>(List<T> a, List<T> b) {
     if (a.length != b.length) return false;
     for (int i = 0; i < a.length; i++) {
       if (a[i] != b[i]) return false;
@@ -3031,6 +2967,9 @@ class DownloadedComicTile extends ComicTile {
   String get title => name;
 
   @override
+  int get maxLines => 1;
+
+  @override
   void onLongTap_() => onLongTap();
 
   @override
@@ -3065,8 +3004,8 @@ void _toComicInfoPage(DownloadedItem comic) {
   } else if (comic is DownloadedHitomiComic) {
     context.to(() => ComicPage(sourceKey: 'hitomi', id: comic.comic.id));
   } else if (comic is DownloadedHtComic) {
-    context.to(() => ComicPage(
-        sourceKey: 'htmanga', id: comic.id.replaceFirst('Ht', '')));
+    context.to(() =>
+        ComicPage(sourceKey: 'htmanga', id: comic.id.replaceFirst('Ht', '')));
   } else if (comic is NhentaiDownloadedComic) {
     context.to(() => ComicPage(
         sourceKey: 'nhentai', id: comic.id.replaceFirst("nhentai", "")));

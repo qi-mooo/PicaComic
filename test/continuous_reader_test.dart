@@ -74,7 +74,7 @@ void main() {
 
   setUp(() {
     appdata.settings[9] = '4';
-    appdata.settings[105] = '1';
+    appdata.settings[113] = '1';
     appdata.settings[28] = '2';
     data = TestReadingData();
     history = [];
@@ -84,7 +84,7 @@ void main() {
   });
 
   tearDown(() {
-    appdata.settings[105] = '1';
+    appdata.settings[113] = '1';
     logic.resetContinuousState();
     logic.pageController.dispose();
     logic.scrollController.dispose();
@@ -97,7 +97,7 @@ void main() {
   test(
       'the seamless option can be disabled without preloading the next chapter',
       () async {
-    appdata.settings[105] = '0';
+    appdata.settings[113] = '0';
     await logic.startContinuousLoading();
     await flushLoads();
     expect(logic.isSeamlessContinuousMode, isFalse);
@@ -135,6 +135,28 @@ void main() {
     expect((logic.order, logic.index, logic.length), (1, 2, 3));
     await logic.loadContinuousChapter(2);
     expect(data.calls, [1, 2, 3]);
+  });
+
+  test('previous chapter opens at the last page with seamless reading off',
+      () async {
+    appdata.settings[113] = '0';
+    logic.jumpToChapter(2);
+    await logic.startContinuousLoading();
+    logic.jumpToLastChapter(jumpToLast: true);
+    await logic.startContinuousLoading();
+    expect((logic.order, logic.index), (1, 3));
+    expect(logic.continuousItemIndex, 2);
+    expect(logic.jumpToLastPageOnChapterLoad, isFalse);
+  });
+
+  test('previous unloaded chapter opens at its last page in seamless mode',
+      () async {
+    logic.jumpToChapter(2);
+    await logic.startContinuousLoading();
+    logic.jumpToLastChapter(jumpToLast: true);
+    await logic.startContinuousLoading();
+    expect((logic.order, logic.index), (1, 3));
+    await flushLoads();
   });
 
   test('same page number in the next chapter updates history and continuation',
@@ -383,6 +405,13 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect((logic.order, logic.index), (1, 1));
+    logic.jumpToNextChapter();
+    await tester.pump();
+    await tester.pump();
+    logic.jumpToLastChapter(jumpToLast: true);
+    await tester.pump();
+    await tester.pump();
+    expect((logic.order, logic.index), (1, 3));
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
   });
